@@ -52,7 +52,7 @@ def Main(LogFile, Controls):
     MetaData  = {"FeatureExtractor": DinoModel.HubEntryPoint, "Weights": DinoModel.WeightsName, "HubRepository": NN.DINOV3_HUB_REPOSITORY}
     LogFile.W(f"\nLoading {DinoModel.HubEntryPoint} complete.")
     '''
-    DinoModel = NN.DINOv2Model()
+    DinoModel = NN.DINOv1Model()
 
     print("Load images from data set.")
     DataSet = DATA.DataSet(Controls.TargetImageSize)
