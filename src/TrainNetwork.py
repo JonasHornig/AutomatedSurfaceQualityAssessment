@@ -103,7 +103,7 @@ def Main():
 
     print("\nMain training loop")
     ProtoNet.Encoder.train()
-    for EpisodeIndex in tqdm(range(1, Controls.NumberOfEpisodes + 1), desc="Progress", unit="ep"):
+    for EpisodeIndex in tqdm(range(1, Controls.NumberOfEpisodes + 1), desc="Progress", unit=" episodes"):
         ActiveEpisode = EpisodeLoader.GetRandomEpisode(LogFile, Controls)
         Optimizer.zero_grad() # Gradients have to be reset each episode, otherwise they accumulate over all previous episodes
         Loss, LossInfo = ProtoNet.CalculateLoss(ActiveEpisode)
