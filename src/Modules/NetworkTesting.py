@@ -44,14 +44,6 @@ class TestHandler():
         if Controls.WriteDetailedDebugInfo:
             LOG.DataExtraction(LogFile, self.PreparedData)
 
-        for Img in self.Images["18201"]["Polished"]["Training"]["Names"]:
-            if "2310602045" in Img:
-                print(f"Training: {Img}")
-
-        for Img in self.Images["18201"]["Polished"]["Testing"]["Names"]:
-            if "2310602045" in Img:
-                print(f"Testing: {Img}")
-
 def NetworkTestMain(LogFile, Controls, ProtoNet, TestHandler):
     LogFile.W("\n******************************\n*   Testing the Proto Net    *\n******************************")
     print("\nTesting the trained network")
@@ -135,7 +127,7 @@ def OcclusionSensitivity(LogFile, Controls, ProtoNet, TestHandler, Index: int = 
             transforms.ToTensor(),
             transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
         ])
-        InputTensor = DinoPreprocessor(PilImg).unsqueeze(0)   # [1, 3, H, W]
+        InputTensor = DinoPreprocessor(PilImg).unsqueeze(0)   # [1, 3, H, W] # type: ignore
         with torch.no_grad():
             DinoFeatures = ProtoNet.DinoModel(InputTensor)    # [1, 768]
             Embedding    = ProtoNet.Encoder(DinoFeatures)     # [1, EmbeddingDim]
