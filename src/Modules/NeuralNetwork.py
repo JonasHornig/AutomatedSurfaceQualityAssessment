@@ -30,7 +30,7 @@ class DINOv1Model():
         self.Preprocessor = transforms.Compose([
             transforms.ToTensor()                                                           ,
             transforms.Normalize(  mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]) , ]) # normalizing images the same way the DINO training images were normalized
-        self.Model = torch.hub.load('facebookresearch/dino:main', 'dino_vitb16')
+        self.Model = torch.hub.load('facebookresearch/dino:main', 'dino_vitb16', verbose=False)
         self.LoadModel()
 
     def LoadModel(self):
@@ -89,7 +89,7 @@ class DINOv3Model():
         # DINOv3 runs on an NVIDIA GPU if PyTorch was installed with CUDA, otherwise on the CPU. The features are returned on the CPU,
         # where the small embedding network runs (a GPU doesn't speed it up)
         self.Device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.Model = torch.hub.load(DINOV3_HUB_REPOSITORY, self.HubEntryPoint, weights=f"{ModelDirectory}/{self.WeightsName}").to(self.Device) # type: ignore
+        self.Model = torch.hub.load(DINOV3_HUB_REPOSITORY, self.HubEntryPoint, weights=f"{ModelDirectory}/{self.WeightsName}", verbose=False).to(self.Device) # type: ignore
         print(f"{Name} runs on the " + (f"GPU ({torch.cuda.get_device_name(self.Device)})" if self.Device.type == "cuda" else "CPU"), file=sys.stderr) # stderr keeps the JSON output of ClassifyImage clean
 
         assert isinstance(self.Model, nn.Module)
