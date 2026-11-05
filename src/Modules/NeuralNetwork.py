@@ -25,7 +25,7 @@ DINOV3_MODELS = {
     "DINOv3-H16plus"   : ("dinov3_vith16plus", "dinov3_vith16plus_pretrain_lvd1689m-7c1da9a5.pth"), # 840 M, 1280
 }
 
-class DINOv2Model():
+class DINOv1Model():
     def __init__(self):
         self.Preprocessor = transforms.Compose([
             transforms.ToTensor()                                                           ,
@@ -37,7 +37,7 @@ class DINOv2Model():
         assert isinstance(self.Model, nn.Module)
         self.Model.eval()
 
-    def ApplyNetwork(self, Images, Log, ProgressBar=None, DetailedLog=False):
+    def ApplyNetwork(self, Images, Log, ProgressBar=None, DetailedLog=False, MaxBatchSize: int = 64):
         """
         Expects data as python dictionary (Images)
         Images["Images"] - list of images
@@ -51,7 +51,6 @@ class DINOv2Model():
         
         #AUX.ConfirmEqualLength(Images["Images"], Images["Names"])
         
-        MaxBatchSize = 64
         BatchSize, NumberOfBatches = ComputeBatchSize(NumberOfImages=len(Images["Images"]), MaxBatchSize=MaxBatchSize)
         #LOG.ApplyDinoNetwork_FirstInstance(Log, MaxBatchSize, BatchSize, NumberOfBatches, DetailedLog, Images)
 
@@ -90,7 +89,7 @@ class DINOv3Model():
         # DINOv3 runs on an NVIDIA GPU if PyTorch was installed with CUDA, otherwise on the CPU. The features are returned on the CPU,
         # where the small embedding network runs (a GPU doesn't speed it up)
         self.Device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.Model = torch.hub.load(DINOV3_HUB_REPOSITORY, self.HubEntryPoint, weights=f"{ModelDirectory}/{self.WeightsName}").to(self.Device)
+        self.Model = torch.hub.load(DINOV3_HUB_REPOSITORY, self.HubEntryPoint, weights=f"{ModelDirectory}/{self.WeightsName}").to(self.Device) # type: ignore
         print(f"{Name} runs on the " + (f"GPU ({torch.cuda.get_device_name(self.Device)})" if self.Device.type == "cuda" else "CPU"), file=sys.stderr) # stderr keeps the JSON output of ClassifyImage clean
 
         assert isinstance(self.Model, nn.Module)
