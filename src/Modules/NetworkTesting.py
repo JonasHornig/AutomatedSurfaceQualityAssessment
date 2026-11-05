@@ -1,9 +1,11 @@
 import numpy as np
 from PIL import Image
+from tqdm import tqdm
 
 import torch
 import torch.nn.functional as F
 from torchvision import transforms
+import matplotlib.pyplot as plt
 
 from sklearn.decomposition import PCA
 from sklearn.metrics import confusion_matrix
@@ -116,21 +118,20 @@ def OcclusionSensitivity(LogFile, Controls, ProtoNet, TestHandler, Index: int = 
     Name       = TestHandler.PreparedData["Names"][Index]
     ImagePath  = f"{Controls.DataSetPath}/Images/{Sample}/{Class}/{Mode}/{Name}"
 
-    print(Name)
-
     PilImage   = Image.open(ImagePath).convert("RGB")
     ImageArray = np.array(PilImage)
     ImageHeight, ImageWidth = ImageArray.shape[:2]
+    
+    # TODO: DINOv1 model is hardcoded. This needs to change, if and when other models are implemented.
+    DinoModel = NN.DINOv1Model()
 
     def GetConfidence(PilImg: Image.Image) -> float:
-        DinoPreprocessor = transforms.Compose([
-            transforms.ToTensor(),
-            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-        ])
-        InputTensor = DinoPreprocessor(PilImg).unsqueeze(0)   # [1, 3, H, W] # type: ignore
+        # TODO: Hardcoded to one image. Batching is more efficient.
+        ImageData = {"Images": [PilImg], "Names": Name}
         with torch.no_grad():
-            DinoFeatures = ProtoNet.DinoModel(InputTensor)    # [1, 768]
-            Embedding    = ProtoNet.Encoder(DinoFeatures)     # [1, EmbeddingDim]
+            #DinoFeatures = ProtoNet.DinoModel(InputTensor)    # [1, 768]
+            DinoModel.ApplyNetwork(ImageData, LogFile, Controls.WriteDetailedDebugInfo, MaxBatchSize=len(ImageData["Images"])) # [1, 768]
+            Embedding    = ProtoNet.Encoder(ImageData["DinoFeatures"])     # [1, EmbeddingDim]
             Distances    = NN.EuclideanDistance(Embedding, ProtoNet.Prototypes)  # [1, NC]
             Probabilities = F.softmax(-Distances, dim=1)      # [1, NC]
 
@@ -145,25 +146,46 @@ def OcclusionSensitivity(LogFile, Controls, ProtoNet, TestHandler, Index: int = 
     YPositions = range(0, ImageHeight - WindowSize + 1, Stride)
     XPositions = range(0, ImageWidth  - WindowSize + 1, Stride)
 
-    for YPosition in YPositions:
-        for XPosition in XPositions:
-            OccludedArray = ImageArray.copy()
-            MeanColor = ImageArray[YPosition : YPosition + WindowSize, XPosition : XPosition + WindowSize,].mean(axis=(0, 1)).astype(np.uint8)
-            OccludedArray[
-                YPosition : YPosition + WindowSize,
-                XPosition : XPosition + WindowSize,
-            ] = MeanColor
+    NumberOfTotalPositions = len(YPositions) * len(XPositions)
 
-            OccludedImage      = Image.fromarray(OccludedArray)
-            OccludedConfidence = GetConfidence(OccludedImage)
-            ConfidenceDrop     = BaselineConfidence - OccludedConfidence
+    with tqdm(total=NumberOfTotalPositions, desc=f"Occlusion Map", unit=" steps") as ProgressBar:
+        for YPosition in YPositions:
+            for XPosition in XPositions:
+                OcclusionSlice = (slice(YPosition, YPosition + WindowSize), slice(XPosition, XPosition + WindowSize))
 
-            HeatMap[YPosition : YPosition + WindowSize,
-                    XPosition : XPosition + WindowSize] += ConfidenceDrop
-            Counts[ YPosition : YPosition + WindowSize,
-                    XPosition : XPosition + WindowSize] += 1
+                MeanColor     = ImageArray[OcclusionSlice].mean(axis=(0, 1)).astype(np.uint8)
+                OccludedArray = ImageArray.copy()
+                OccludedArray[OcclusionSlice] = MeanColor
+
+                OccludedImage      = Image.fromarray(OccludedArray)
+                OccludedConfidence = GetConfidence(OccludedImage)
+                ConfidenceDrop     = BaselineConfidence - OccludedConfidence
+
+                HeatMap[YPosition : YPosition + WindowSize,
+                        XPosition : XPosition + WindowSize] += max(0, ConfidenceDrop)
+                Counts[ YPosition : YPosition + WindowSize,
+                        XPosition : XPosition + WindowSize] += 1
+                
+                ProgressBar.update(1)
 
     Counts[Counts == 0] = 1
     HeatMap /= Counts
+
+    MaximumAbsoluteValue = np.abs(HeatMap).max()
+
+    Figure, Axis = plt.subplots(figsize=(8, 6))
+    Axis.imshow(PilImage)
+    Overlay = Axis.imshow(
+        HeatMap,
+        cmap  = "hot",
+        alpha = 0.1,
+        vmin  = 0,
+        vmax  = MaximumAbsoluteValue,
+    )
+    Figure.colorbar(Overlay, ax=Axis, label="Confidence Drop")
+    Axis.axis("off")
+
+    Figure.savefig(f"{Controls.OutputPath}/{Name}_OcclusionMap.png", dpi=200, bbox_inches="tight")
+    plt.close(Figure)
 
     return HeatMap, BaselineConfidence
