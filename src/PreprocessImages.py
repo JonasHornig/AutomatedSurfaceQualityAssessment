@@ -52,6 +52,7 @@ def Main(LogFile, Controls):
     MetaData  = {"FeatureExtractor": DinoModel.HubEntryPoint, "Weights": DinoModel.WeightsName, "HubRepository": NN.DINOV3_HUB_REPOSITORY}
     LogFile.W(f"\nLoading {DinoModel.HubEntryPoint} complete.")
     '''
+    # TODO: DINOv1 model is hardcoded. This needs to change, if and when other models are implemented.
     DinoModel = NN.DINOv1Model()
 
     print("Load images from data set.")
