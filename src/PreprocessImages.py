@@ -16,7 +16,7 @@ import Modules.Logging as LOG
 @dataclass
 class ControlVariables:
     # Inputs
-    DataSet : str       = "CompleteDataSet" #  --  DummyDataSet  --  SmallDataSet  --  CompleteDataSet
+    DataSet : str       = "DummyDataSet" #  --  DummyDataSet  --  SmallDataSet  --  CompleteDataSet
 
     # Feature extractor, see NeuralNetwork.DINOV3_MODELS. The weights are located in <Repository>/src/Models/
     FeatureExtractor : str = "DINOv3" #  --  "DINOv3" (ViT-B/16)  --  "DINOv3-H16plus" (ViT-H+/16, about 10 times slower)  --  "DINOv1" (legacy, provided as files only)
@@ -24,8 +24,13 @@ class ControlVariables:
 
     # Flags
     #  --  True  --  False  --
-    WriteDetailedDebugInfo : bool = False # True: also logs the feature vector of every image (large log files)
-    ResumeExtraction       : bool = True  # True: classes that are already complete in the feature file are kept and skipped, so an interrupted run continues where it stopped. False: the feature files are written anew
+    WriteDetailedDebugInfo : bool = False 
+        # True: also logs the feature vector of every image (large log files)
+    ForceOverwrite         : bool = False 
+        # True : preexisting feature files are forcefully overwritten
+        # False: only missing features are extracted
+    #ResumeExtraction       : bool = True  
+        # True: classes that are already complete in the feature file are kept and skipped, so an interrupted run continues where it stopped. False: the feature files are written anew
 
     # Image handling
     TargetImageSize : tuple = (224,224)
@@ -38,72 +43,69 @@ class ControlVariables:
         self.OutputPath      = f"{BaseDirectory}/Outputs"
         self.ModelDirectory  = f"{BaseDirectory}/Models"
 
+def Main(LogFile, Controls):
+    LogFile.W(f"\n*****************************\n*  Data set pre-processing  *\n*****************************\nData set: {Controls.DataSet}, feature extractor: {Controls.FeatureExtractor}")
+
+    FeatureExtractor = NN.FeatureExtractor(Model = "DINOv3", ModelDirectory = Controls.ModelDirectory)
+
+    print("Load images from data set.")
+    DataSet = DATA.DataSet(Controls.TargetImageSize)
+    DataSet.LoadDataSet(LogFile, Controls, ForceLoadImages=True)
+
+    MetaData = {"Model": "DINOv3"}
+    LogFile.W("\nProcessing images")
+    with tqdm(total=DataSet.TotalNumberOfImages, desc="Extracting features", unit=" img") as ProgressBar:
+        for Sample in DataSet.Samples:
+            ExtractSample(Controls, LogFile, DataSet, FeatureExtractor, ProgressBar, MetaData, Sample)
+
+def ExtractSample(Controls, LogFile, DataSet, FeatureExtractor, ProgressBar, MetaData: dict, Sample: str) -> None:
+    # Each class is written to the feature file of its sample as soon as it is finished, so an interrupted run only loses the class in progress
+    FilePath = f"{Controls.DataSetPath}/Features/{Controls.DataSet}_{Sample}_{Controls.FeatureExtractor}Features.h5"
+    ClassModePairs = [(Class, Mode) for Class in DataSet.Images[Sample] for Mode in DataSet.Images[Sample][Class]]
+
+    with h5py.File(FilePath, "w" if Controls.ForceOverwrite else "a") as HdfFile:
+        HdfMetaData = HdfFile.require_group("MetaData")
+        for Key in MetaData.keys():
+            HdfMetaData.attrs[Key] = MetaData[Key]
+
+        for Class, Mode in ClassModePairs:
+            ExtractFeatures(Controls, LogFile, DataSet, FeatureExtractor, HdfFile, ProgressBar, Sample, Class, Mode)
+
+        LOG.LogHdf5Write(LogFile, Controls, HdfFile)
+
+def ExtractFeatures(Controls, LogFile, DataSet, FeatureExtractor, HdfFile, ProgressBar, Sample: str, Class: str, Mode: str) -> None:
+    Images = DataSet.Images[Sample][Class][Mode]
+    Group  = f"{Class}/{Mode}"
+
+    if IsComplete(HdfFile, Group, Images["Names"]):
+        LogFile.W(f"Found: {Sample}, {Class}, {Mode}")
+        ProgressBar.update(len(Images["Names"]))
+        return
+    if Group in HdfFile:
+        del HdfFile[Group] # delete incomplete features of an interrupted run
+
+    LogFile.W(f"{Sample}, {Class}, {Mode}, ", NewLine=False)
+    Images["Images"] = LoadImages(Controls, LogFile, DataSet, Sample, Class, Mode)
+    FeatureExtractor.ApplyNetwork(Images, LogFile, ProgressBar, Controls.WriteDetailedDebugInfo, Controls.MaxBatchSize)
+
+    HdfFile.create_dataset(f"{Group}/DinoFeatures", data = Images["DinoFeatures"])
+    HdfFile.create_dataset(f"{Group}/Names"       , data = Images["Names"])
+    HdfFile.flush()
+    Images["Images"], Images["DinoFeatures"] = [], None # free the memory before the next class
+
 def IsComplete(HdfFile, Group: str, Names: list[str]) -> bool:
     # A class is complete if its features and names were written and the names match the images of the class
     if f"{Group}/Names" not in HdfFile or f"{Group}/DinoFeatures" not in HdfFile:
         return False
     StoredNames = [Name.decode("utf-8") for Name in HdfFile[f"{Group}/Names"][:]] # type: ignore
     return StoredNames == Names and HdfFile[f"{Group}/DinoFeatures"].shape[0] == len(Names) # type: ignore
-
-def Main(LogFile, Controls):
-    LogFile.W(f"\n*****************************\n*  Data set pre-processing  *\n*****************************\nData set: {Controls.DataSet}, feature extractor: {Controls.FeatureExtractor}")
-
-    '''
-    DinoModel = NN.DINOv3Model(Controls.FeatureExtractor, Controls.ModelDirectory)
-    MetaData  = {"FeatureExtractor": DinoModel.HubEntryPoint, "Weights": DinoModel.WeightsName, "HubRepository": NN.DINOV3_HUB_REPOSITORY}
-    LogFile.W(f"\nLoading {DinoModel.HubEntryPoint} complete.")
-    '''
-    DinoModel = NN.DINOv3Model(Name = "DINOv3", ModelDirectory = Controls.ModelDirectory)
-
-    print("Load images from data set.")
-    DataSet = DATA.DataSet(Controls.TargetImageSize)
-    DataSet.LoadDataSet(LogFile, Controls, ForceLoadImages=True)
-
-    MetaData = {"Model": "DINOv1"}
-
-    LogFile.W("\nProcessing images")
-    with tqdm(total=DataSet.TotalNumberOfImages, desc=f"Extracting features", unit=" img") as ProgressBar:
-        for Sample in DataSet.Images:
-            # Each class is written to the feature file of its sample as soon as it is finished, so an interrupted run only loses the class in progress
-            with h5py.File(f"{Controls.DataSetPath}/{Controls.DataSet}_{Sample}_{Controls.FeatureExtractor}Features.h5", "a" if Controls.ResumeExtraction else "w") as HdfFile:
-                HdfMetaData = HdfFile.require_group("MetaData")
-                for Key in MetaData.keys():
-                    HdfMetaData.attrs[Key] = MetaData[Key]
-
-                for Class in DataSet.Images[Sample]:
-                    for Mode in DataSet.Images[Sample][Class]:
-                        Images = DataSet.Images[Sample][Class][Mode]
-                        Group  = f"{Class}/{Mode}"
-                        if IsComplete(HdfFile, Group, Images["Names"]):
-                            LogFile.W(f"{Sample}, {Class}, {Mode}: already extracted, skipped")
-                            ProgressBar.update(len(Images["Names"]))
-                            continue
-                        if Group in HdfFile:
-                            del HdfFile[Group] # incomplete class of an interrupted run
-
-                        LogFile.W(f"{Sample}, {Class}, {Mode}, ", NewLine=False)
-                        Images["Images"] = []
-                        for ImagePath in Images["Names"]:
-                            with Image.open(f"{Controls.DataSetPath}/Images/{Sample}/{Class}/{Mode}/{ImagePath}") as PilImage:
-                                ValidatedImage = DataSet.ValidateImage(PilImage, ImagePath, LogFile)
-                            Images["Images"].append(ValidatedImage)
-                        DinoModel.ApplyNetwork(Images, LogFile, ProgressBar, Controls.WriteDetailedDebugInfo, Controls.MaxBatchSize)
-                        for PilImage in Images["Images"]:
-                            PilImage.close()
-
-                        # The names are written last, so they mark the class as complete
-                        HdfFile.create_dataset(f"{Group}/DinoFeatures", data = Images["DinoFeatures"], compression = "gzip", compression_opts = 4)
-                        HdfFile.create_dataset(f"{Group}/Names"       , data = Images["Names"])
-                        HdfFile.flush()
-                        Images["Images"], Images["DinoFeatures"] = [], None # free the memory before the next class
-
-                LOG.LogHdf5Write(LogFile, Controls, HdfFile)
-
-    if len(DataSet.ChangedImages) > 0:
-        Message = (f"WARNING! - {len(DataSet.ChangedImages)} of {DataSet.TotalNumberOfImages} images did not match the target size of "
-                   f"[{Controls.TargetImageSize[0]} x {Controls.TargetImageSize[1]}] and were resized. Check the tiling.")
-        LogFile.W(f"\n{Message}\n" + "\n".join(DataSet.ChangedImages))
-        print(f"{Message} See the log file.")
+    
+def LoadImages(Controls, LogFile, DataSet, Sample: str, Class: str, Mode: str) -> list:
+    ImageList = []
+    for ImageName in DataSet.Images[Sample][Class][Mode]["Names"]:
+        with Image.open(f"{Controls.DataSetPath}/Images/{Sample}/{Class}/{Mode}/{ImageName}") as PilImage:
+            ImageList.append(DataSet.ValidateImage(PilImage, ImageName, LogFile))
+    return ImageList
 
 if __name__ == "__main__":
     print("")

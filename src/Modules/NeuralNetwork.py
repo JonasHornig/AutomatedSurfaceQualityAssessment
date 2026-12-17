@@ -79,19 +79,19 @@ class DINOv2Model():
 
         #LOG.ApplyDinoNetwork_ThirdInstance(DetailedLog, Log, FeatureTensor, Images)
 
-class DINOv3Model():
-    def __init__(self, Name: str, ModelDirectory: str):
-        if Name not in DINOV3_MODELS:
-            raise ValueError(f"Unknown feature extractor {Name}. Available: {list(DINOV3_MODELS)}")
-        self.HubEntryPoint, self.WeightsName = DINOV3_MODELS[Name]
+class FeatureExtractor():
+    def __init__(self, Model: str, ModelDirectory: str):
+        if Model not in DINOV3_MODELS:
+            raise ValueError(f"Unknown feature extractor {Model}. Available: {list(DINOV3_MODELS)}")
+        self.HubEntryPoint, self.WeightsName = DINOV3_MODELS[Model]
         self.Preprocessor = transforms.Compose([
             transforms.ToTensor(),
             transforms.Normalize(  mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]) , ]) # normalizing images the same way the DINOv3 (LVD-1689M) training images were normalized
         # DINOv3 runs on an NVIDIA GPU if PyTorch was installed with CUDA, otherwise on the CPU. The features are returned on the CPU,
         # where the small embedding network runs (a GPU doesn't speed it up)
         self.Device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.Model = torch.hub.load(DINOV3_HUB_REPOSITORY, self.HubEntryPoint, weights=f"{ModelDirectory}/{self.WeightsName}").to(self.Device)
-        print(f"{Name} runs on the " + (f"GPU ({torch.cuda.get_device_name(self.Device)})" if self.Device.type == "cuda" else "CPU"), file=sys.stderr) # stderr keeps the JSON output of ClassifyImage clean
+        self.Model = torch.hub.load(DINOV3_HUB_REPOSITORY, self.HubEntryPoint, weights=f"{ModelDirectory}/{self.WeightsName}").to(self.Device) # type: ignore
+        print(f"{Model} runs on the " + (f"GPU ({torch.cuda.get_device_name(self.Device)})" if self.Device.type == "cuda" else "CPU"), file=sys.stderr) # stderr keeps the JSON output of ClassifyImage clean
 
         assert isinstance(self.Model, nn.Module)
         self.Model.eval()
