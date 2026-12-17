@@ -1,5 +1,5 @@
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 from tqdm import tqdm
 
 import torch
@@ -111,81 +111,167 @@ def PrincipalComponentAnalysis(Controls, TestHandler, NumberOfComponents: int = 
     Pca        = PCA(n_components=NumberOfComponents).fit(Embeddings)
     LOG.PlotPrincipalComponentAnalysis(Controls, TestHandler, Pca.transform(Embeddings), Pca.explained_variance_ratio_, "PCA_Embeddings", Pca.transform(TestHandler.Prototypes.numpy()), Title="Embeddings (Test data & Prototypes)")
 
-def OcclusionSensitivity(LogFile, Controls, ProtoNet, TestHandler, Index: int = 0, Mode: str = "Testing", WindowSize: int = 64, Stride: int = 16):
+def OcclusionSensitivity(LogFile, Controls, ProtoNet, TestHandler):
+    ImageIndices = [TestHandler.PreparedData["Names"].index("18201_Scratched_Testing_1303893789.tif")]
+    
+    for Index in tqdm(ImageIndices, desc="Occlusion Maps", unit="image"):
+        OcclusionData = GetOcclusionMap(LogFile, Controls, ProtoNet, TestHandler, Index=Index, Stride=16, EqualizePatchSizes=False)
+        PlotOcclusionSensitivity(Controls, OcclusionData)
+
+def GetOcclusionMap(LogFile, Controls, ProtoNet, TestHandler, Index: int = 0, Mode: str = "Testing", WindowSize: int = 64, Stride: int = 16, EqualizePatchSizes: bool = True):
     Label      = TestHandler.PreparedData["Labels"][Index]
     Sample     = Label.split("_")[0]
     Class      = Label.split("_")[1]
     Name       = TestHandler.PreparedData["Names"][Index]
     ImagePath  = f"{Controls.DataSetPath}/Images/{Sample}/{Class}/{Mode}/{Name}"
+    PilImage     = Image.open(ImagePath).convert("RGB")
 
-    PilImage   = Image.open(ImagePath).convert("RGB")
-    ImageArray = np.array(PilImage)
-    ImageHeight, ImageWidth = ImageArray.shape[:2]
-    
     # TODO: DINOv1 model is hardcoded. This needs to change, if and when other models are implemented.
     DinoModel = NN.DINOv1Model()
+    AttentionMap = DinoModel.GetAttentionMap(PilImage).numpy()
+    PatchSize_px = DinoModel.Model.patch_embed.patch_size # type: ignore
 
-    def GetConfidence(PilImg: Image.Image) -> float:
-        # TODO: Hardcoded to one image. Batching is more efficient.
-        ImageData = {"Images": [PilImg], "Names": Name}
-        with torch.no_grad():
-            #DinoFeatures = ProtoNet.DinoModel(InputTensor)    # [1, 768]
-            DinoModel.ApplyNetwork(ImageData, LogFile, Controls.WriteDetailedDebugInfo, MaxBatchSize=len(ImageData["Images"])) # [1, 768]
-            Embedding    = ProtoNet.Encoder(ImageData["DinoFeatures"])     # [1, EmbeddingDim]
-            Distances    = NN.EuclideanDistance(Embedding, ProtoNet.Prototypes)  # [1, NC]
-            Probabilities = F.softmax(-Distances, dim=1)      # [1, NC]
+    if EqualizePatchSizes:
+        WindowSize = PatchSize_px
 
-        PredictedIndex = TestHandler.LabelMap[Label]
-        return Probabilities[0, PredictedIndex].item()
+    LogFile.W(f"\nOcclusion sensitivity analysis for {Sample}, {Class}, {Name} with window size {WindowSize} and stride {Stride}")
+    
+    BlurredImage = PilImage.filter(ImageFilter.GaussianBlur(radius=WindowSize / 4))
+    BlurredArray = np.array(BlurredImage)
+    ImageArray   = np.array(PilImage)
+    ImageHeight, ImageWidth = ImageArray.shape[:2]
 
-    BaselineConfidence = GetConfidence(PilImage)
-
-    HeatMap = np.zeros((ImageHeight, ImageWidth), dtype=np.float32)
-    Counts  = np.zeros((ImageHeight, ImageWidth), dtype=np.float32)
+    OcclusionSlices : list[tuple[slice, slice]] = []
+    OccludedImages  : list[Image.Image]         = [PilImage]
 
     YPositions = range(0, ImageHeight - WindowSize + 1, Stride)
     XPositions = range(0, ImageWidth  - WindowSize + 1, Stride)
+    for YPosition in tqdm(YPositions, desc="Creating occlusions", unit=" rows", leave=False):
+        for XPosition in XPositions:
+            OcclusionSlice = (slice(YPosition, YPosition + WindowSize), slice(XPosition, XPosition + WindowSize))
 
-    NumberOfTotalPositions = len(YPositions) * len(XPositions)
+            OccludedArray = ImageArray.copy()
+            OccludedArray[OcclusionSlice] = BlurredArray[OcclusionSlice]
+            OccludedImage = Image.fromarray(OccludedArray)
 
-    with tqdm(total=NumberOfTotalPositions, desc=f"Occlusion Map", unit=" steps") as ProgressBar:
-        for YPosition in YPositions:
-            for XPosition in XPositions:
-                OcclusionSlice = (slice(YPosition, YPosition + WindowSize), slice(XPosition, XPosition + WindowSize))
+            OcclusionSlices.append(OcclusionSlice)
+            OccludedImages.append(OccludedImage)
 
-                MeanColor     = ImageArray[OcclusionSlice].mean(axis=(0, 1)).astype(np.uint8)
-                OccludedArray = ImageArray.copy()
-                OccludedArray[OcclusionSlice] = MeanColor
+    ImageData = {"Images": OccludedImages, "Names": [Name] * len(OccludedImages)}
+    DinoModel.ApplyNetwork(ImageData, LogFile, DetailedLog=Controls.WriteDetailedDebugInfo)
 
-                OccludedImage      = Image.fromarray(OccludedArray)
-                OccludedConfidence = GetConfidence(OccludedImage)
-                ConfidenceDrop     = BaselineConfidence - OccludedConfidence
+    WasTraining = ProtoNet.Encoder.training
+    ProtoNet.Encoder.eval()
+    with torch.no_grad():
+        Embeddings    = ProtoNet.Encoder(ImageData["DinoFeatures"])            # [NumberOfImages, EmbeddingDim]
+        Distances     = NN.EuclideanDistance(Embeddings, ProtoNet.Prototypes)  # [NumberOfImages, NumberOfClasses]
+    ProtoNet.Encoder.train(WasTraining)
 
-                HeatMap[YPosition : YPosition + WindowSize,
-                        XPosition : XPosition + WindowSize] += max(0, ConfidenceDrop)
-                Counts[ YPosition : YPosition + WindowSize,
-                        XPosition : XPosition + WindowSize] += 1
-                
-                ProgressBar.update(1)
+    ClassDistances = Distances[:, TestHandler.LabelMap[Label]]
+    BaselineDistance = ClassDistances[0]
+    OccludedDistances = ClassDistances[1:]
+
+    OcclusionMap = np.zeros((ImageHeight, ImageWidth), dtype=np.float32)
+    Counts  = np.zeros((ImageHeight, ImageWidth), dtype=np.float32)
+
+    for OcclusionSlice, OccludedDistance in zip(OcclusionSlices, OccludedDistances):
+        DistanceIncrease = (OccludedDistance - BaselineDistance)/BaselineDistance * 100
+        OcclusionMap[OcclusionSlice] += max(0, DistanceIncrease.item())
 
     Counts[Counts == 0] = 1
-    HeatMap /= Counts
+    OcclusionMap /= Counts
+    return {"Name": Name, "PilImage": PilImage, "AttentionMap": AttentionMap, "OcclusionMap": OcclusionMap, "PatchSize_px": PatchSize_px}
 
-    MaximumAbsoluteValue = np.abs(HeatMap).max()
+def PlotOcclusionSensitivity(Controls, OcclusionData):
+    Figure, (AttentionFigure, OcclusionFigure) = plt.subplots(1, 2, figsize=(16, 6))
 
-    Figure, Axis = plt.subplots(figsize=(8, 6))
-    Axis.imshow(PilImage)
-    Overlay = Axis.imshow(
-        HeatMap,
-        cmap  = "hot",
-        alpha = 0.1,
-        vmin  = 0,
-        vmax  = MaximumAbsoluteValue,
-    )
-    Figure.colorbar(Overlay, ax=Axis, label="Confidence Drop")
-    Axis.axis("off")
+    # DINO Attention Map
+    AttentionExtent = (0, OcclusionData["AttentionMap"].shape[1] * OcclusionData["PatchSize_px"], OcclusionData["AttentionMap"].shape[0] * OcclusionData["PatchSize_px"], 0)
+    AttentionFigure.imshow(OcclusionData["PilImage"])
+    Overlay2 = AttentionFigure.imshow( OcclusionData["AttentionMap"], cmap="jet", alpha=0.5, interpolation="nearest", extent=AttentionExtent)
+    Figure.colorbar(Overlay2, ax=AttentionFigure, label="CLS Attention")
+    AttentionFigure.set_title("DINO Attention")
+    AttentionFigure.axis("off")
 
-    Figure.savefig(f"{Controls.OutputPath}/{Name}_OcclusionMap.png", dpi=200, bbox_inches="tight")
+    # Occlusion Map
+    OcclusionFigure.imshow(OcclusionData["PilImage"])
+    Overlay1 = OcclusionFigure.imshow(OcclusionData["OcclusionMap"], cmap="hot", alpha=0.5, vmin=0, vmax=0.75 * np.abs(OcclusionData["OcclusionMap"]).max())
+    Figure.colorbar(Overlay1, ax=OcclusionFigure, label="Distance increase [%]")
+    OcclusionFigure.set_title("Occlusion Map")
+    OcclusionFigure.axis("off")
+
+    Figure.tight_layout()
+    Figure.savefig(f"{Controls.OutputPath}/OcclusionMap_{OcclusionData["Name"].split(".")[0]}.png", dpi=200, bbox_inches="tight")
     plt.close(Figure)
 
-    return HeatMap, BaselineConfidence
+
+    '''
+    MaximumAbsoluteValue = 0.75*np.abs(OcclusionData["OcclusionMap"]).max()
+    Figure, Axis = plt.subplots(figsize=(8, 6))
+    Axis.imshow(OcclusionData["PilImage"])
+    Overlay = Axis.imshow(OcclusionData["OcclusionMap"], cmap="hot", alpha=0.5, vmin=0, vmax=MaximumAbsoluteValue)
+    Figure.colorbar(Overlay, ax=Axis, label="Distance increase [%]")
+    Axis.axis("off")
+    Figure.savefig(f"{Controls.OutputPath}/OcclusionMap_{OcclusionData["Name"].split(".")[0]}.png", dpi=200, bbox_inches="tight")
+    plt.close(Figure)
+    
+
+    Figure, Axis = plt.subplots(figsize=(8, 6))
+    GridHeight, GridWidth = OcclusionData["AttentionMap"].shape
+    Axis.imshow(OcclusionData["PilImage"])
+    Overlay = Axis.imshow(OcclusionData["AttentionMap"], cmap = "jet", alpha = 0.5, interpolation = "nearest", extent = (0, GridWidth * OcclusionData["PatchSize_px"], GridHeight * OcclusionData["PatchSize_px"], 0),)
+    Figure.colorbar(Overlay, ax=Axis, label="CLS Attention")
+    Axis.axis("off")
+    Figure.savefig(f"{Controls.OutputPath}/DINOAttention_{OcclusionData["Name"]}.png", bbox_inches="tight")
+    plt.close(Figure)
+    '''
+
+    '''
+    RelevanceMap = ProtoNetPatchRelevance(ProtoNet, DinoModel, PilImage, 1)
+
+    Figure, Axis = plt.subplots(figsize=(8, 6))
+    GridHeight, GridWidth = RelevanceMap.shape
+    Axis.imshow(PilImage)
+    Overlay = Axis.imshow(RelevanceMap, cmap = "jet", alpha = 0.5, interpolation = "nearest", extent = (0, GridWidth * PatchSize_px, GridHeight * PatchSize_px, 0),)
+    Figure.colorbar(Overlay, ax=Axis, label="Relevance")
+    Axis.axis("off")
+    Figure.savefig(f"{Controls.OutputPath}/RelevanceMap_{Name}.png", bbox_inches="tight")
+    plt.close(Figure)
+
+def ProtoNetPatchRelevance(ProtoNet, DinoModel, PilImage: Image.Image, TargetIndex: int) -> np.ndarray:
+    """
+    Gradient x activation map of the full pipeline (DINO + ProtoNet) for the class TargetIndex.
+    Returns [GridHeight, GridWidth]. Positive values: the patch increases the log probability of the class.
+    """
+    WasTraining = ProtoNet.Encoder.training
+    ProtoNet.Encoder.eval()  # BatchNorm must use running statistics for a single image
+
+    CapturedTokens = {}
+    def CaptureTokens(Module, Inputs):
+        CapturedTokens["Tokens"] = Inputs[0]  # [1, 1 + NumberOfPatches, 768]
+
+    Hook = DinoModel.Model.blocks[0].register_forward_pre_hook(CaptureTokens)  # type: ignore
+
+    InputTensor = DinoModel.Preprocessor(PilImage).unsqueeze(0)
+    try:
+        Features = DinoModel.Model(InputTensor)  # type: ignore  --  [1, 768], with gradient tracking
+    finally:
+        Hook.remove()
+
+    Embedding        = ProtoNet.Encoder(Features)
+    Distances        = NN.EuclideanDistance(Embedding, ProtoNet.Prototypes)
+    Score            = -Distances[0, TargetIndex]
+
+    Tokens   = CapturedTokens["Tokens"]
+    Gradient = torch.autograd.grad(Score, Tokens)[0]                   # [1, 1 + NumberOfPatches, 768]
+    Relevance = (Gradient * Tokens).sum(dim=-1)[0, 1:].clamp(min=0)    # [NumberOfPatches], CLS token excluded
+
+    ProtoNet.Encoder.train(WasTraining)
+
+    PatchSize = DinoModel.Model.patch_embed.patch_size  # type: ignore
+    PatchHeight_px, PatchWidth_px = (PatchSize, PatchSize) if isinstance(PatchSize, int) else PatchSize
+    GridHeight = InputTensor.shape[-2] // PatchHeight_px
+    GridWidth  = InputTensor.shape[-1] // PatchWidth_px
+
+    return Relevance.detach().reshape(GridHeight, GridWidth).numpy()
+    '''

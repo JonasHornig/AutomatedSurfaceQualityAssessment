@@ -4,6 +4,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torchvision import transforms
+from PIL import Image
 
 import json
 import math
@@ -78,6 +79,15 @@ class DINOv1Model():
 
         #LOG.ApplyDinoNetwork_ThirdInstance(DetailedLog, Log, FeatureTensor, Images)
 
+    def GetAttentionMap(self, Image: Image.Image):
+        Device = next(self.Model.parameters()).device # type: ignore
+        InputTensor = self.Preprocessor(Image).unsqueeze(0).to(Device) # type: ignore
+
+        with torch.no_grad():
+            AttentionMatrix = self.Model.get_last_selfattention(InputTensor) # type: ignore
+            CLSAttention    = AttentionMatrix[0, :, 0, 1:].mean(dim=0).reshape(14, 14)
+        return CLSAttention.cpu()
+    
 class DINOv3Model():
     def __init__(self, Name: str, ModelDirectory: str):
         if Name not in DINOV3_MODELS:
