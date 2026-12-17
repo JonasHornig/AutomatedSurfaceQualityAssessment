@@ -26,7 +26,7 @@ class ControlVariables:
 
     # Network. The input dimension is taken from the feature files (768 for DINOv3 ViT-B/16)
     EmbeddingDimension   : int   = 8 # 2 to 32 performed equally well in a study (5 seeds each), 8 gave the most consistent results
-    NumberOfHiddenLayers : int   = 2 # 1 to 4 performed equally well in a study (5 seeds each), 2 gave the most consistent results; 0 and 8 were worse
+    NumberOfHiddenLayers : int   = 6 # 1 to 4 performed equally well in a study (5 seeds each), 2 gave the most consistent results; 0 and 8 were worse
     Gamma                : float = 0.75
 
     # Training. Chosen in a study on the validation accuracy (5 seeds per setting, see README): the learning rate and the number of episodes
